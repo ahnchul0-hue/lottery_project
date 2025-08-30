@@ -1,0 +1,124 @@
+# 🐳 Development Override - Docker Compose
+# Unified development configuration for both lottery systems
+
+version: '3.8'
+
+# Development-specific overrides
+services:
+  # Development proxy for unified access
+  dev-proxy:
+    image: nginx:alpine
+    container_name: lottery-dev-proxy
+    ports:
+      - "3000:80"
+      - "3001:8080"
+    volumes:
+      - ./docker/nginx/dev.conf:/etc/nginx/nginx.conf:ro
+    depends_on:
+      - lottery-2509-dev
+      - lottery-2510-dev
+    networks:
+      - lottery-dev-network
+    
+  # Lottery_2509 development service
+  lottery-2509-dev:
+    build:
+      context: ./Lottery_2509
+      dockerfile: Dockerfile
+      target: development
+    container_name: lottery-2509-dev
+    ports:
+      - "8000:8000"
+    environment:
+      - ENV=development
+      - DEBUG=true
+      - LOG_LEVEL=DEBUG
+      - RELOAD=true
+    volumes:
+      - ./Lottery_2509:/app:cached
+      - ./Lottery_2509/logs:/app/logs
+      - lottery-2509-cache:/app/cache
+    networks:
+      - lottery-dev-network
+    command: uvicorn main:app --reload --host 0.0.0.0 --port 8000
+    
+  # Lottery_2510 development service  
+  lottery-2510-dev:
+    build:
+      context: ./Lottery_2510
+      dockerfile: Dockerfile
+      target: development
+    container_name: lottery-2510-dev
+    ports:
+      - "8001:8000"
+    environment:
+      - HIVE_MIND_ENV=development
+      - LOG_LEVEL=DEBUG
+      - RELOAD=true
+    volumes:
+      - ./Lottery_2510:/app:cached
+      - ./Lottery_2510/logs:/app/logs
+      - lottery-2510-cache:/app/cache
+    networks:
+      - lottery-dev-network
+    depends_on:
+      - dev-redis
+    command: python scripts/startup.py server --env development
+    
+  # Shared Redis for development
+  dev-redis:
+    image: redis:7-alpine
+    container_name: lottery-dev-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - dev-redis-data:/data
+    networks:
+      - lottery-dev-network
+    command: redis-server --appendonly yes --maxmemory 256mb
+    
+  # Development monitoring stack
+  dev-grafana:
+    image: grafana/grafana:latest
+    container_name: lottery-dev-grafana
+    ports:
+      - "3002:3000"
+    environment:
+      - GF_SECURITY_ADMIN_PASSWORD=dev123
+    volumes:
+      - dev-grafana-data:/var/lib/grafana
+      - ./monitoring/grafana/dev-dashboards:/etc/grafana/provisioning/dashboards
+    networks:
+      - lottery-dev-network
+    profiles:
+      - monitoring
+      
+  # Development database viewer
+  dev-adminer:
+    image: adminer:latest
+    container_name: lottery-dev-adminer
+    ports:
+      - "8080:8080"
+    networks:
+      - lottery-dev-network
+    profiles:
+      - database-tools
+
+# Development volumes
+volumes:
+  lottery-2509-cache:
+    driver: local
+  lottery-2510-cache:
+    driver: local
+  dev-redis-data:
+    driver: local
+  dev-grafana-data:
+    driver: local
+
+# Development network
+networks:
+  lottery-dev-network:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.30.0.0/16

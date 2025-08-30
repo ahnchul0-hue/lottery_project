@@ -1,0 +1,289 @@
+# 🚀 Continuous Integration Pipeline
+# Unified CI/CD for both Lottery_2509 and Lottery_2510 systems
+
+name: CI/CD Pipeline
+
+on:
+  push:
+    branches: [ main, develop ]
+  pull_request:
+    branches: [ main ]
+
+env:
+  PYTHON_VERSION: '3.12'
+  NODE_VERSION: '18'
+  POETRY_VERSION: '1.6.1'
+
+jobs:
+  # Matrix strategy for testing both systems
+  test:
+    name: Test ${{ matrix.system }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        system: ['lottery-2509', 'lottery-2510']
+        include:
+          - system: 'lottery-2509'
+            path: 'Lottery_2509'
+            requirements: 'requirements.txt'
+            test-path: 'Lottery_2509/tests'
+            health-endpoint: 'http://localhost:8000/docs'
+          - system: 'lottery-2510'
+            path: 'Lottery_2510'
+            requirements: 'requirements.txt'
+            test-path: 'Lottery_2510/tests'
+            health-endpoint: 'http://localhost:8001/api/monitoring/health'
+
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: --health-cmd "redis-cli ping" --health-interval 10s --health-timeout 5s --health-retries 5
+
+    steps:
+    - name: 📥 Checkout code
+      uses: actions/checkout@v4
+
+    - name: 🐍 Set up Python ${{ env.PYTHON_VERSION }}
+      uses: actions/setup-python@v4
+      with:
+        python-version: ${{ env.PYTHON_VERSION }}
+        cache: 'pip'
+
+    - name: 📦 Install system dependencies
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y sqlite3 jq curl
+
+    - name: 🔧 Install Python dependencies
+      run: |
+        python -m pip install --upgrade pip
+        pip install pytest pytest-cov pytest-xdist pytest-mock pytest-asyncio
+        if [ -f ${{ matrix.path }}/${{ matrix.requirements }} ]; then
+          pip install -r ${{ matrix.path }}/${{ matrix.requirements }}
+        fi
+        if [ -f ${{ matrix.path }}/requirements-dev.txt ]; then
+          pip install -r ${{ matrix.path }}/requirements-dev.txt
+        fi
+
+    - name: 🗄️ Setup databases
+      run: |
+        mkdir -p ${{ matrix.path }}/database ${{ matrix.path }}/data
+        if [ "${{ matrix.system }}" = "lottery-2509" ] && [ -f "${{ matrix.path }}/database/migrate.py" ]; then
+          cd ${{ matrix.path }} && python database/migrate.py
+        fi
+        if [ "${{ matrix.system }}" = "lottery-2510" ] && [ -f "${{ matrix.path }}/scripts/init_database.py" ]; then
+          cd ${{ matrix.path }} && python scripts/init_database.py init
+        fi
+
+    - name: 🧪 Run tests with coverage
+      run: |
+        cd ${{ matrix.path }}
+        pytest tests/ \
+          --cov=. \
+          --cov-report=xml:coverage.xml \
+          --cov-report=html:coverage_html \
+          --cov-report=term \
+          --junit-xml=test-results.xml \
+          -v --tb=short
+
+    - name: 📊 Upload coverage to Codecov
+      uses: codecov/codecov-action@v3
+      with:
+        file: ${{ matrix.path }}/coverage.xml
+        flags: ${{ matrix.system }}
+        name: ${{ matrix.system }}-coverage
+
+    - name: 📝 Upload test results
+      uses: actions/upload-artifact@v3
+      if: always()
+      with:
+        name: test-results-${{ matrix.system }}
+        path: |
+          ${{ matrix.path }}/test-results.xml
+          ${{ matrix.path }}/coverage_html/
+
+  # Code quality checks
+  quality:
+    name: Code Quality
+    runs-on: ubuntu-latest
+    
+    steps:
+    - name: 📥 Checkout code
+      uses: actions/checkout@v4
+
+    - name: 🐍 Set up Python ${{ env.PYTHON_VERSION }}
+      uses: actions/setup-python@v4
+      with:
+        python-version: ${{ env.PYTHON_VERSION }}
+
+    - name: 📦 Install quality tools
+      run: |
+        python -m pip install --upgrade pip
+        pip install black isort flake8 mypy bandit safety
+
+    - name: 🎨 Check code formatting with Black
+      run: |
+        black --check --diff Lottery_2509/ Lottery_2510/ --extend-exclude="venv|ml_env"
+
+    - name: 📋 Check imports with isort
+      run: |
+        isort --check-only --diff Lottery_2509/ Lottery_2510/
+
+    - name: 🔍 Lint with flake8
+      run: |
+        flake8 Lottery_2509/ Lottery_2510/ \
+          --exclude=venv,ml_env,__pycache__ \
+          --max-line-length=88 \
+          --extend-ignore=E203,W503
+
+    - name: 🛡️ Security check with bandit
+      run: |
+        bandit -r Lottery_2509/ Lottery_2510/ \
+          -x */venv/*,*/ml_env/*,*/tests/* \
+          -f json -o bandit-report.json || true
+
+    - name: 🔒 Check dependencies for vulnerabilities
+      run: |
+        safety check --json --output safety-report.json || true
+
+    - name: 📤 Upload security reports
+      uses: actions/upload-artifact@v3
+      if: always()
+      with:
+        name: security-reports
+        path: |
+          bandit-report.json
+          safety-report.json
+
+  # Docker build and test
+  docker:
+    name: Docker Build & Test
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        system: ['lottery-2509', 'lottery-2510']
+        include:
+          - system: 'lottery-2509'
+            path: 'Lottery_2509'
+            compose-file: 'Lottery_2509/docker-compose.yml'
+            health-check: 'curl -f http://localhost:8000/docs || exit 1'
+          - system: 'lottery-2510'
+            path: 'Lottery_2510'
+            compose-file: 'Lottery_2510/docker-compose.yml'
+            health-check: 'curl -f http://localhost:8001/api/monitoring/health || exit 1'
+
+    steps:
+    - name: 📥 Checkout code
+      uses: actions/checkout@v4
+
+    - name: 🐳 Set up Docker Buildx
+      uses: docker/setup-buildx-action@v3
+
+    - name: 📦 Build Docker image
+      run: |
+        cd ${{ matrix.path }}
+        docker-compose build
+
+    - name: 🧪 Test Docker services
+      run: |
+        cd ${{ matrix.path }}
+        docker-compose up -d
+        sleep 30
+        ${{ matrix.health-check }}
+        docker-compose down
+
+  # Integration tests across both systems
+  integration:
+    name: Cross-System Integration
+    runs-on: ubuntu-latest
+    needs: [test, docker]
+    
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+
+    steps:
+    - name: 📥 Checkout code
+      uses: actions/checkout@v4
+
+    - name: 🐍 Set up Python ${{ env.PYTHON_VERSION }}
+      uses: actions/setup-python@v4
+      with:
+        python-version: ${{ env.PYTHON_VERSION }}
+
+    - name: 📦 Install dependencies
+      run: |
+        python -m pip install --upgrade pip
+        pip install -r Lottery_2509/requirements.txt
+        pip install -r Lottery_2510/requirements.txt
+        pip install pytest pytest-asyncio requests
+
+    - name: 🗄️ Setup databases
+      run: |
+        mkdir -p Lottery_2509/database Lottery_2510/data
+        cd Lottery_2509 && python database/migrate.py
+        cd ../Lottery_2510 && python scripts/init_database.py init
+
+    - name: 🚀 Start both systems
+      run: |
+        cd Lottery_2509 && uvicorn main:app --host 0.0.0.0 --port 8000 &
+        cd Lottery_2510 && python scripts/startup.py server --env development &
+        sleep 20
+
+    - name: 🧪 Run integration tests
+      run: |
+        python scripts/health-check.sh full
+
+    - name: 📊 System performance test
+      run: |
+        # Basic load test
+        curl -X GET "http://localhost:8000/docs" -w "2509 Response: %{time_total}s\n"
+        curl -X GET "http://localhost:8001/api/monitoring/health" -w "2510 Response: %{time_total}s\n"
+
+  # Deployment readiness check
+  deploy-check:
+    name: Deployment Readiness
+    runs-on: ubuntu-latest
+    needs: [test, quality, docker, integration]
+    if: github.ref == 'refs/heads/main'
+    
+    steps:
+    - name: 📥 Checkout code
+      uses: actions/checkout@v4
+
+    - name: 🔍 Check deployment files
+      run: |
+        echo "Checking deployment configuration..."
+        test -f Lottery_2509/docker-compose.production.yml || echo "⚠️ Production compose missing for 2509"
+        test -f Lottery_2510/docker-compose.yml || echo "⚠️ Production compose missing for 2510"
+        test -f scripts/health-check.sh && echo "✅ Health check script available"
+        test -f Makefile && echo "✅ Makefile available"
+
+    - name: ✅ Deployment ready
+      run: |
+        echo "🚀 Systems are ready for deployment"
+        echo "✅ All tests passed"
+        echo "✅ Code quality checks passed"
+        echo "✅ Docker builds successful"
+        echo "✅ Integration tests passed"
+
+# Notifications and reporting
+  notify:
+    name: Notify Results
+    runs-on: ubuntu-latest
+    needs: [test, quality, docker, integration]
+    if: always()
+    
+    steps:
+    - name: 📊 Report Status
+      run: |
+        echo "## CI/CD Pipeline Results" >> $GITHUB_STEP_SUMMARY
+        echo "- Tests: ${{ needs.test.result }}" >> $GITHUB_STEP_SUMMARY
+        echo "- Quality: ${{ needs.quality.result }}" >> $GITHUB_STEP_SUMMARY
+        echo "- Docker: ${{ needs.docker.result }}" >> $GITHUB_STEP_SUMMARY
+        echo "- Integration: ${{ needs.integration.result }}" >> $GITHUB_STEP_SUMMARY

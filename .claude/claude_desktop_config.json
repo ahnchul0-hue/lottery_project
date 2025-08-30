@@ -1,0 +1,44 @@
+{
+  "mcpServers": {
+    "context7": {
+      "command": "/opt/homebrew/bin/npx",
+      "args": ["-y", "@upstash/context7-mcp@latest"],
+      "env": {
+        "PATH": "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+      }
+    },
+    "sequential-thinking": {
+      "command": "/opt/homebrew/bin/npx", 
+      "args": ["-y", "@modelcontextprotocol/server-sequential-thinking"],
+      "env": {
+        "PATH": "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+      }
+    },
+    "magic": {
+      "command": "/opt/homebrew/bin/npx",
+      "args": ["@21st-dev/magic"],
+      "env": {
+        "TWENTYFIRST_API_KEY": "2001bfd76d798254eb93dbac8d3185af2a7d40161c7777b61bcb18983806609d",
+        "PATH": "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+      }
+    },
+    "playwright": {
+      "command": "/opt/homebrew/bin/npx",
+      "args": ["@playwright/mcp@latest"],
+      "env": {
+        "PATH": "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+      }
+    },
+    "serena": {
+      "type": "sse",
+      "url": "http://192.168.1.201:9121/sse"
+    },
+    "chatgpt-mcp": {
+      "command": "/Users/ahnchul0/.bun/bin/bun",
+      "args": [
+        "run",
+        "/Users/ahnchul0/Documents/claude-chatgpt-mcp/index.ts"
+      ]
+    }
+  }
+}

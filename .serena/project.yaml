@@ -1,0 +1,11 @@
+name: Lottery_project
+path: /Volumes/Datas/Lottery_project
+description: Korean lottery prediction systems with dual architecture
+type: ml_project
+language: python
+frameworks:
+  - fastapi
+  - pytorch
+  - scikit-learn
+  - redis
+  - sqlite

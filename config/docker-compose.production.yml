@@ -1,0 +1,232 @@
+version: '3.8'
+
+services:
+  # =================================
+  # 🚀 FastAPI Backend 서비스
+  # =================================
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+      target: production
+    container_name: lottery_backend_prod
+    restart: unless-stopped
+    
+    environment:
+      - ENVIRONMENT=production
+      - DEBUG=false
+      - LOG_LEVEL=INFO
+      - DATABASE_URL=sqlite:///./database/lottery.db
+      - API_HOST=0.0.0.0
+      - API_PORT=8000
+      - DATA_SOURCE_PRIORITY=database
+      - ML_MODELS_PATH=./ml_models
+      - CORS_ORIGINS=["http://localhost:3000","http://127.0.0.1:3000"]
+    
+    volumes:
+      - ./database:/app/database:rw
+      - ./ml_models:/app/ml_models:ro
+      - ./logs:/app/logs:rw
+      - ./reports:/app/reports:rw
+    
+    ports:
+      - "8000:8000"
+    
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    
+    networks:
+      - lottery_network
+
+  # =================================
+  # 🎨 Frontend 서비스 (React/Vue)
+  # =================================
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      target: production
+    container_name: lottery_frontend_prod
+    restart: unless-stopped
+    
+    environment:
+      - NODE_ENV=production
+      - REACT_APP_API_URL=http://backend:8000
+      - REACT_APP_API_TIMEOUT=10000
+    
+    ports:
+      - "3000:80"
+    
+    depends_on:
+      backend:
+        condition: service_healthy
+    
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:80"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    
+    networks:
+      - lottery_network
+
+  # =================================
+  # 📊 모니터링 서비스 (선택적)
+  # =================================
+  monitoring:
+    image: prom/prometheus:latest
+    container_name: lottery_monitoring
+    restart: unless-stopped
+    
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    
+    ports:
+      - "9090:9090"
+    
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+      - '--web.console.libraries=/etc/prometheus/console_libraries'
+      - '--web.console.templates=/etc/prometheus/consoles'
+      - '--storage.tsdb.retention.time=200h'
+      - '--web.enable-lifecycle'
+    
+    networks:
+      - lottery_network
+    
+    profiles:
+      - monitoring
+
+  # =================================
+  # 📈 Grafana 대시보드 (선택적)
+  # =================================
+  grafana:
+    image: grafana/grafana:latest
+    container_name: lottery_grafana
+    restart: unless-stopped
+    
+    environment:
+      - GF_SECURITY_ADMIN_USER=admin
+      - GF_SECURITY_ADMIN_PASSWORD=lottery_admin_2024
+      - GF_USERS_ALLOW_SIGN_UP=false
+    
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./monitoring/grafana/dashboards:/etc/grafana/provisioning/dashboards:ro
+      - ./monitoring/grafana/datasources:/etc/grafana/provisioning/datasources:ro
+    
+    ports:
+      - "3001:3000"
+    
+    depends_on:
+      - monitoring
+    
+    networks:
+      - lottery_network
+    
+    profiles:
+      - monitoring
+
+  # =================================
+  # 🧠 ML 모델 서빙 서비스 (선택적)
+  # =================================
+  ml_service:
+    build:
+      context: .
+      dockerfile: ml_models/Dockerfile
+      target: production
+    container_name: lottery_ml_service
+    restart: unless-stopped
+    
+    environment:
+      - PYTHONPATH=/app
+      - ML_MODELS_PATH=/app/ml_models
+      - MODEL_CACHE_ENABLED=true
+      - MODEL_CACHE_TTL=1800
+    
+    volumes:
+      - ./ml_models:/app/ml_models:ro
+      - ./database:/app/database:ro
+      - model_cache:/app/cache
+    
+    ports:
+      - "8001:8001"
+    
+    healthcheck:
+      test: ["CMD", "python", "-c", "import requests; requests.get('http://localhost:8001/health')"]
+      interval: 60s
+      timeout: 30s
+      retries: 3
+      start_period: 120s
+    
+    networks:
+      - lottery_network
+    
+    profiles:
+      - ml-service
+
+  # =================================
+  # 🔄 Redis 캐시 (선택적)
+  # =================================
+  redis:
+    image: redis:7-alpine
+    container_name: lottery_redis
+    restart: unless-stopped
+    
+    command: redis-server --appendonly yes --maxmemory 256mb --maxmemory-policy allkeys-lru
+    
+    volumes:
+      - redis_data:/data
+    
+    ports:
+      - "6379:6379"
+    
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+    
+    networks:
+      - lottery_network
+    
+    profiles:
+      - cache
+
+# =================================
+# 📦 Named Volumes
+# =================================
+volumes:
+  prometheus_data:
+    driver: local
+  grafana_data:
+    driver: local
+  redis_data:
+    driver: local
+  model_cache:
+    driver: local
+
+# =================================
+# 🌐 Networks
+# =================================
+networks:
+  lottery_network:
+    driver: bridge
+    ipam:
+      driver: default
+      config:
+        - subnet: 172.20.0.0/16
+
+# =================================
+# 🏷️ Labels for Management
+# =================================
+x-common-labels: &common-labels
+  com.lottery.system: "production"
+  com.lottery.version: "1.0.0"
+  com.lottery.maintainer: "lottery-team"
